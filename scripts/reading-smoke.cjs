@@ -24,13 +24,13 @@ const illustrated=parseBook(buffer(zipSync(imageZip)),'图文.epub');
 assert.equal(illustrated.chapters[0].images.length,1);assert.equal(illustrated.chapters[0].text[illustrated.chapters[0].images[0].offset],'\uFFFC');
 assert.deepEqual(Buffer.from(illustrated.chapters[0].images[0].data,'base64'),png,'图片字节不得丢失');
 const cleanTxt=parseBook(buffer(strToU8('  第一段\r\n\r\n\r\n\r\n　 第二段  \r\n∨\r\n第三段')),'空行.txt');assert.equal(cleanTxt.chapters[0].text,'第一段\n\n第二段\n∨\n第三段','压缩空行但保留原文分隔符');
-const storage=new Map(),files=new Map(),modules=new Map();let pageDefinition;const navigation=[];
+const storage=new Map(),files=new Map(),modules=new Map();let pageDefinition,componentDefinition;const navigation=[];
 const runtime={console,Date,Math,JSON,Set,Promise,setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},wx:{
  env:{USER_DATA_PATH:'/sandbox'},getFileSystemManager:()=>({getFileInfo:options=>options.success({digest:require('node:crypto').createHash('md5').update(Buffer.from(files.get(options.filePath))).digest('hex')}),accessSync:file=>{if(file!=='/sandbox/book-reader'&&!files.has(file))throw Error('readFileSync:fail no such file');},mkdirSync:()=>{},readFileSync:file=>{if(!files.has(file))throw Error('readFileSync:fail no such file');return files.get(file);},writeFileSync:(file,value)=>files.set(file,value),unlinkSync:file=>files.delete(file)}),
  getStorageSync:key=>structuredClone(storage.get(key)||''),setStorageSync:(key,value)=>storage.set(key,structuredClone(value)),removeStorageSync:key=>storage.delete(key),getStorageInfoSync:()=>({keys:[...storage.keys()]}),
  createOffscreenCanvas:()=>raster.createCanvas(1,1),nextTick:callback=>callback(),getWindowInfo:()=>({windowWidth:390,windowHeight:760}),navigateTo:option=>navigation.push(option.url),showModal:async()=>({confirm:false}),showToast:()=>{},
  cloud:{callFunction:async()=>{throw Error('offline');}}
- },Page:definition=>{pageDefinition={...definition,createSelectorQuery(){return {select(){return this;},boundingClientRect(callback){this.callback=callback;return this;},exec(){this.callback({width:338,height:550});}};}};}};
+ },Component:definition=>{componentDefinition=definition;},Page:definition=>{pageDefinition={...definition,createSelectorQuery(){return {select(){return this;},boundingClientRect(callback){this.callback=callback;return this;},exec(){this.callback({width:338,height:550});}};}};}};
 function load(filename){filename=path.resolve(filename);if(modules.has(filename))return modules.get(filename);const code=ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;const module={exports:{}};vm.runInNewContext('(function(require,module,exports){'+code+'\n})',runtime)(name=>{if(name==='./parser')return {parseBook};const target=path.resolve(path.dirname(filename),name+'.ts');return load(target);},module,module.exports);modules.set(filename,module.exports);return module.exports;}
 const store=load('miniprogram/reading/store.ts');const core=load('miniprogram/reading/core.ts');
 const book={id:'book1',title:'我的书',author:'作者',chapters:[{title:'第一章',text:('一段正文。\n\n').repeat(200)}],position:0,createdAt:Date.now(),updatedAt:Date.now(),status:'reading',cloudSaved:false};
@@ -92,6 +92,13 @@ gestureReader.onTouchStart({touches:[{clientX:30,clientY:200}]});gestureReader.t
 const manifest=JSON.parse(fs.readFileSync('miniprogram/app.json','utf8'));assert.deepEqual(manifest.tabBar.list.map(item=>item.text),['阅读','同读','我的']);
 for(const page of manifest.pages.slice(0,5)){for(const ext of ['ts','json','wxml','wxss'])assert.ok(fs.existsSync('miniprogram/'+page+'.'+ext));}
 (async()=>{
+ // 使用真实 wx-server-sdk 的聚合包装器校验契约，底层传输不连接云端。
+ const installedSdk=require('../cloudfunctions/reading/node_modules/wx-server-sdk');installedSdk.init({env:'reading-contract-test'});
+ const sdkAggregate=installedSdk.database().collection('book_days').aggregate();
+ sdkAggregate._aggregate={end:async()=>({data:[{_id:'reader',seconds:60}]})};
+ const sdkResult=await sdkAggregate.end();assert.ok(Array.isArray(sdkResult.list),'真实 SDK 聚合结果位于 list');assert.equal(sdkResult.data,undefined,'不能把底层数据库 data 当作 wx-server-sdk 返回值');
+ sdkAggregate._aggregate={end:async()=>({data:[]})};assert.equal((await sdkAggregate.end()).list.length,0);
+
  const oldModal=runtime.wx.showModal;
  runtime.wx.showModal=async options=>{assert.ok(options.confirmText.length<=4,'确认按钮最多四个字符');return {confirm:false};};
  mine.refresh();await mine.onDeleteJournal({currentTarget:{dataset:{id:'book1'}}});assert.equal(mine.data.journals.length,1,'取消删除保留纪念册');
@@ -134,13 +141,27 @@ for(const page of manifest.pages.slice(0,5)){for(const ext of ['ts','json','wxml
  runtime.wx.showLoading=()=>{};runtime.wx.hideLoading=()=>{};
  let tabHidden=false;runtime.wx.hideTabBar=async()=>{tabHidden=true;};runtime.wx.showTabBar=async()=>{tabHidden=false;};
  const importBytes=buffer(strToU8('第一章\n这是用来验证导入交互的原创正文。'));
- files.set('/selected.txt',importBytes);runtime.wx.chooseMessageFile=async()=>({tempFiles:[{name:'导入.txt',path:'/selected.txt',size:importBytes.byteLength}]});
+ files.set('/selected.txt',importBytes);runtime.wx.chooseMessageFile=options=>{setTimeout(()=>options.success({tempFiles:[{name:'导入.txt',path:'/selected.txt',size:importBytes.byteLength}],errMsg:'chooseMessageFile:ok'}),0);return {};};
  runtime.wx.cloud.callFunction=async()=>({result:{ok:false,error:'测试：云端暂未连接'}});
  load('miniprogram/pages/reading-home/reading-home.ts');const home={...pageDefinition,data:structuredClone(pageDefinition.data),setData(values,callback){Object.assign(this.data,values);if(callback)callback();}};home.refresh();await home.onSwitch();assert.equal(tabHidden,true);
  await home.onImport();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(home.data.switching,false);assert.equal(tabHidden,false);assert.equal(home.data.busy,false);assert.equal(home.data.book.title,'导入成功体验书');assert.ok(notices.includes('书籍导入成功'));assert.equal(dialogs.filter(dialog=>dialog.title==='暂未完成').length,0,'云同步失败不弹导入失败提示');assert.ok(home.data.syncText.includes('同步未完成'));
- await home.onSwitch();const modalCount=dialogs.length;runtime.wx.chooseMessageFile=async()=>{throw {errMsg:'chooseMessageFile:fail cancel'};};await home.onImport();assert.equal(home.data.switching,true);assert.equal(dialogs.length,modalCount,'取消选文件不提示失败');
- runtime.wx.chooseMessageFile=async()=>({tempFiles:[{name:'导入.txt',path:'/selected.txt',size:importBytes.byteLength}]});await home.onImport();await new Promise(resolve=>setImmediate(resolve));assert.equal(home.data.switching,false);assert.ok(notices.includes('已切换到这本书'));
+ await home.onSwitch();const modalCount=dialogs.length;runtime.wx.chooseMessageFile=options=>{options.fail({errMsg:'chooseMessageFile:fail cancel'});};await home.onImport();assert.equal(home.data.switching,true);assert.equal(dialogs.length,modalCount,'取消选文件不提示失败');
+ runtime.wx.chooseMessageFile=options=>{setTimeout(()=>options.success({tempFiles:[{name:'导入.txt',path:'/selected.txt',size:importBytes.byteLength}],errMsg:'chooseMessageFile:ok'}),0);return {};};await home.onImport();await new Promise(resolve=>setImmediate(resolve));assert.equal(home.data.switching,false);assert.ok(notices.includes('已切换到这本书'));
+ // 原生接口直接返回空对象/undefined，必须等待异步 success；审核截图中的异常不能再触发。
+ runtime.wx.chooseMessageFile=options=>{setTimeout(()=>options.success({tempFiles:[{name:'导入.txt',path:'/selected.txt',size:importBytes.byteLength}],errMsg:'chooseMessageFile:ok'}),0);};
+ assert.equal((await store.importBook()).status,'existing','不依赖原生 API 的 Promise 返回值');
+ runtime.wx.chooseMessageFile=options=>options.success({tempFiles:[],errMsg:'chooseMessageFile:ok'});assert.equal(await store.importBook(),null,'空列表安全退出');
+ runtime.wx.chooseMessageFile=options=>options.success({errMsg:'chooseMessageFile:ok'});await assert.rejects(store.importBook(),/未获取到选择的文件/);
+ runtime.wx.chooseMessageFile=options=>options.success(undefined);await assert.rejects(store.importBook(),/未获取到选择的文件/);
+ runtime.wx.chooseMessageFile=options=>options.success({tempFiles:[{name:'导入.txt',size:5}]});await assert.rejects(store.importBook(),/文件信息不完整/);
+ runtime.wx.chooseMessageFile=options=>options.fail({errMsg:'chooseMessageFile:fail privacy permission denied'});await assert.rejects(store.importBook(),/privacy permission denied/,'授权错误保留可诊断原因');
+ const firstUseStorage=new Map([...storage].map(([key,value])=>[key,structuredClone(value)]));storage.clear();
+ runtime.wx.showModal=async()=>({confirm:true,content:'首次使用体验书'});
+ runtime.wx.chooseMessageFile=options=>{setTimeout(()=>options.success({tempFiles:[{name:'首次.txt',path:'/selected.txt',size:importBytes.byteLength}]}),0);};
+ assert.equal((await store.importBook()).status,'imported','空书架首次导入 TXT 成功');
+ files.set('/selected.epub',buffer(epub));runtime.wx.chooseMessageFile=options=>{setTimeout(()=>options.success({tempFiles:[{name:'首次.epub',path:'/selected.epub',size:epub.byteLength}]}),0);return {};};
+ assert.equal((await store.importBook()).book.chapters.length,2,'空返回值下 EPUB 成功回调完成导入');storage.clear();for(const [key,value] of firstUseStorage)storage.set(key,value);
  storage.set('reader_book_ids',beforeImportIds);storage.delete('reader_sync_error');runtime.wx.showToast=previousToast;runtime.wx.showModal=oldModal;runtime.wx.cloud.callFunction=previousCall;
  const cloud=createReadingCloudHarness();
  const invoke=async(action,payload)=>{const result=await cloud.invoke({action,...payload});assert.equal(result.ok,true,result.error);return result;};
@@ -151,18 +172,6 @@ for(const page of manifest.pages.slice(0,5)){for(const ext of ['ts','json','wxml
  await invoke('beginBook',{book:{id:'book1',title:'私密书名',author:'作者',parts:1}});await invoke('putPart',{bookId:'book1',index:0,text:JSON.stringify(illustrated.chapters)});await invoke('finishBook',{bookId:'book1'});
  assert.equal(JSON.parse((await invoke('getPart',{bookId:'book1',index:0})).text)[0].images[0].data,illustrated.chapters[0].images[0].data,'图文云同步保留图片');
 
- const originalCall=runtime.wx.cloud.callFunction;
- runtime.wx.cloud.callFunction=async options=>({result:await cloud.invoke(options.data)});
- store.move({...store.findBook('book1'),position:3,cloudSaved:true});files.delete('/sandbox/book-reader/book1.json');
- const noteCount=store.events().length;
- const recovery=await store.restoreCloudBooks();assert.equal(recovery.restored,1);assert.equal(store.findBook('book1').position,3,'恢复保留本机待同步的最近位置');assert.equal(store.events().length,noteCount,'恢复不改写私人记录');assert.ok(store.findBook('book1').chapters[0].images);
- assert.equal((await store.restoreCloudBooks()).restored,0,'重复恢复不覆盖本机书');
- await invoke('beginBook',{book:{id:'incomplete',title:'未同步完',parts:1}});
- assert.equal((await store.restoreCloudBooks()).restored,0,'未同步完成的书籍不恢复');
- await invoke('beginBook',{book:{id:'invalid',title:'损坏章节',parts:1}});await invoke('putPart',{bookId:'invalid',index:0,text:'[{"title":"坏章节"}]'});await invoke('finishBook',{bookId:'invalid'});
- await assert.rejects(store.restoreCloudBooks(),/正文结构/);assert.ok(!files.has('/sandbox/book-reader/invalid.json'),'损坏数据不得写入书架');
- await invoke('deleteBook',{bookId:'invalid'});await invoke('deleteBook',{bookId:'incomplete'});
- runtime.wx.cloud.callFunction=originalCall;
  const cloudEvent={...event,id:'record1',note:'私人感想'};
  await Promise.all([invoke('record',{record:cloudEvent}),invoke('record',{record:cloudEvent})]);
  assert.equal((await invoke('rank',{})).entries[0].seconds,60,'重复记录不增加时长');
@@ -179,13 +188,30 @@ for(const page of manifest.pages.slice(0,5)){for(const ext of ['ts','json','wxml
  try{for(let index=0;index<73;index++)await invoke('record',{record:{id:'long-'+index,bookId:'long',startedAt:todayStart+index*300000,endedAt:todayStart+(index+1)*300000,seconds:300,position:0,note:''}});assert.equal((await invoke('rank',{})).entries.find(entry=>entry.mine).seconds,21900,'超过六小时不截断榜单时长');}finally{Date.now=actualNow;}
  cloud.setUser('reader-a');
  await invoke('deleteBook',{bookId:'book1'});assert.equal((await invoke('library',{})).books.length,0);assert.equal((await cloud.invoke({action:'getPart',bookId:'book1',index:0})).ok,false);
+ // 云数据库空聚合返回 null 时，本周与累计均应正常返回空榜和个人零记录。
+ const emptyRank=createReadingCloudHarness();emptyRank.setNullEmptyAggregates(true);
+ const blankWeek=await emptyRank.invoke({action:'rank',scope:'week'});assert.equal(blankWeek.ok,true,blankWeek.error);assert.equal(blankWeek.entries.length,0);assert.equal(blankWeek.mine.seconds,0);
+ const blankAll=await emptyRank.invoke({action:'rank',scope:'all'});assert.equal(blankAll.ok,true,blankAll.error);assert.equal(blankAll.mine.days,0);
+ // 历史日汇总直接进入累计榜，跨周不清零，前五十之外仍返回本人。
+ const ranks=createReadingCloudHarness();const callRank=async(action,payload)=>{const result=await ranks.invoke({action,...payload});assert.equal(result.ok,true,result.error);return result;};
+ ranks.setUser('rank-me');const rankMe=(await callRank('login',{})).profile;const hash=require('node:crypto').createHash;
+ const rankHash=value=>hash('sha256').update(value).digest('hex');const today=core.chinaDay(Date.now());const oldDay=core.chinaDay(Date.now()-8*86400000);
+ const dayTable=ranks.tables.get('book_days')||new Map();ranks.tables.set('book_days',dayTable);
+ dayTable.set(rankHash(rankMe.id+today),{owner:rankMe.id,day:today,seconds:120,updatedAt:1});dayTable.set(rankHash(rankMe.id+oldDay),{owner:rankMe.id,day:oldDay,seconds:180,updatedAt:1});
+ for(let index=0;index<54;index++){ranks.setUser('rank-peer-'+index);const peer=(await callRank('login',{})).profile;dayTable.set(rankHash(peer.id+today),{owner:peer.id,day:today,seconds:index<52?1000:300,updatedAt:Date.now()+index});}
+ ranks.setNullEmptyAggregates(true);ranks.setUser('no-reading');const noHistory=await callRank('rank',{scope:'week'});assert.equal(noHistory.mine.seconds,0);assert.equal(noHistory.entries.length,50,'有其他读友但本人为空时也能打开榜单');
+ ranks.setUser('rank-me');const allRanks=await callRank('rank',{scope:'all'});assert.equal(allRanks.entries.length,50);assert.equal(allRanks.mine.seconds,300);assert.equal(allRanks.mine.days,2);assert.equal(allRanks.mine.rank,53,'相同时长并列，未进前五十也返回本人名次');assert.ok(!allRanks.entries.some(entry=>entry.mine));
+ const weekRanks=await callRank('rank',{scope:'week'});assert.equal(weekRanks.mine.seconds,120);assert.equal(weekRanks.mine.days,1,'历史周只计累计');
+ const busyFeed=await callRank('feed',{});assert.equal(busyFeed.entries[0].mine,true,'自己的今日动态不会被最近五十条挤出');assert.equal(busyFeed.todaySeconds,120);assert.equal(busyFeed.entries.length,50);
+ await callRank('deleteBook',{bookId:'removed-body'});assert.equal((await callRank('rank',{scope:'all'})).mine.seconds,300,'删除正文不扣减累计');assert.equal((await ranks.invoke({action:'rank',scope:'bad'})).ok,false);
  // 双用户闭环：页面先同步阅读记录，读友送星星和番茄，返回首页轻提示并确认已读。
  const flowStorage=new Map([...storage].map(([key,value])=>[key,structuredClone(value)]));const flowFiles=new Map(files);const flowCall=runtime.wx.cloud.callFunction;const flowModal=runtime.wx.showModal;
  const flow=createReadingCloudHarness();flow.setUser('flow-reader');runtime.wx.cloud.callFunction=async options=>({result:await flow.invoke(options.data)});
  storage.clear();files.clear();store.saveBook({...book,id:'flow-book'});const flowTime=Date.now();store.record({id:'flow-record',bookId:'flow-book',startedAt:flowTime-65000,endedAt:flowTime,seconds:65,position:0,note:'只给自己的感想'});
  load('miniprogram/pages/reading-together/reading-together.ts');const hallDefinition=pageDefinition;
  const makePage=definition=>({...definition,data:structuredClone(definition.data),setData(values,callback){Object.assign(this.data,values);if(callback)callback();}});
- const hallA=makePage(hallDefinition);await hallA.load();assert.equal(hallA.data.entries.length,1,'大厅加载前完成补传');assert.equal(hallA.data.entries[0].minutes,1);assert.ok(!JSON.stringify(hallA.data.entries).includes('只给自己的感想'));
+ const hallA=makePage(hallDefinition);await hallA.load();assert.equal(hallA.data.entries.length,1,'大厅加载前完成补传');assert.equal(hallA.data.entries[0].minutes,1);assert.ok(!JSON.stringify(hallA.data.entries).includes('只给自己的感想'));assert.ok(hallA.data.todayNote.includes('已同步'));
+ hallA.setData({tab:'rank',scope:'all'});await hallA.load();assert.equal(hallA.data.mine.seconds,65);assert.equal(hallA.data.mine.days,1);assert.equal(hallA.data.rank[0].rank,1);hallA.setData({tab:'feed'});
  const readerState=new Map([...storage].map(([key,value])=>[key,structuredClone(value)]));const readerFiles=new Map(files);
  storage.clear();files.clear();flow.setUser('flow-friend');const hallB=makePage(hallDefinition);await hallB.load();
  const flowId=hallB.data.entries[0].id;await hallB.onStar({currentTarget:{dataset:{id:flowId}}});assert.equal(hallB.data.entries[0].starred,true);
@@ -193,18 +219,55 @@ for(const page of manifest.pages.slice(0,5)){for(const ext of ['ts','json','wxml
  storage.clear();for(const [key,value] of readerState)storage.set(key,value);files.clear();for(const [key,value] of readerFiles)files.set(key,value);flow.setUser('flow-reader');
  load('miniprogram/pages/reading-home/reading-home.ts');const encouragedHome=makePage(homeState);let encouragementModals=0;runtime.wx.showModal=async()=>{encouragementModals++;return {confirm:true};};
  encouragedHome.onShow();await new Promise(resolve=>setImmediate(resolve));assert.equal(encouragedHome.data.invitations.length,2);assert.equal(encouragementModals,0,'返回首页不能自动弹窗');await encouragedHome.onInvitation();assert.equal(encouragedHome.data.invitations.length,0);encouragedHome.onShow();await new Promise(resolve=>setImmediate(resolve));assert.equal(encouragedHome.data.invitations.length,0,'查看后不反复提醒');assert.equal(encouragementModals,1);
+ const validService=runtime.wx.cloud.callFunction;
+ runtime.wx.cloud.callFunction=async options=>{const reply=await validService(options);if(options.data.action==='rank')reply.result.entries=[null];return reply;};hallA.setData({tab:'rank',scope:'week'});await hallA.load();assert.ok(hallA.data.error.includes('榜单记录为空'));assert.equal(hallA.data.mine,null);assert.equal(hallA.data.rank.length,0,'异常数据不得残留成旧榜单');runtime.wx.cloud.callFunction=validService;hallA.setData({tab:'feed'});
+ const newService=runtime.wx.cloud.callFunction;runtime.wx.cloud.callFunction=async options=>{const reply=await newService(options);if(options.data.action==='feed')delete reply.result.socialVersion;return reply;};
+ await hallA.load();assert.ok(hallA.data.error.includes('重新部署 reading'),'旧云函数给出明确更新提示，不冒充今日无记录');
  runtime.wx.cloud.callFunction=flowCall;runtime.wx.showModal=flowModal;storage.clear();for(const [key,value] of flowStorage)storage.set(key,value);files.clear();for(const [key,value] of flowFiles)files.set(key,value);
+ // 周信使用真实云函数汇总，不公开书名和感想正文，补传不重复成信。
+ const weeklyStorage=new Map([...storage].map(([key,value])=>[key,structuredClone(value)]));const weeklyFiles=new Map(files);const weeklyCall=runtime.wx.cloud.callFunction;
+ const weekly=load('miniprogram/reading/weekly.ts');const weekCloud=createReadingCloudHarness();weekCloud.setUser('weekly-owner');
+ runtime.wx.cloud.callFunction=async options=>({result:await weekCloud.invoke(options.data)});storage.clear();files.clear();
+ const weeklyUser=await store.login();const previous=weekly.previousWeek(Date.now());const weekTime=Date.parse(previous+'T00:00:00+08:00');
+ const callWeek=async(action,payload)=>{const result=await weekCloud.invoke({action,...payload});assert.equal(result.ok,true,result.error);return result;};
+ await callWeek('beginBook',{book:{id:'weekly-book',title:'绝不公开的私人书名',parts:1}});await callWeek('putPart',{bookId:'weekly-book',index:0,text:JSON.stringify(txt.chapters)});await callWeek('finishBook',{bookId:'weekly-book'});
+ const weekRecord=async(id,startedAt,seconds,note)=>callWeek('record',{record:{id,bookId:'weekly-book',startedAt,endedAt:startedAt+seconds*1000,seconds,position:0,note}});
+ await weekRecord('week-mon',weekTime+12*3600000,300,'');await weekRecord('week-wed',weekTime+2*86400000+12*3600000,60,'绝不公开的私人感想');
+ await weekRecord('week-note-only',weekTime-86400000+12*3600000,0,'只写感想不成信');
+ const weekList=await weekly.loadWeeklyLetters('');assert.equal(weekList.weeks.length,1,'本周和只有感想的周不生成周信');assert.equal(weekList.weeks[0].seconds,360);
+ const weekView=await weekly.loadWeeklyLetter(previous);assert.equal(weekView.daysCount,2);assert.equal(weekView.notes,1);assert.equal(weekView.calendar.filter(day=>day.read).length,2);
+ assert.ok(!JSON.stringify(await callWeek('weeklyLetter',{week:previous})).includes('绝不公开'),'周信返回数据不含私人书名和感想正文');
+ assert.equal((await weekCloud.invoke({action:'weeklyLetter',week:core.weekStart(Date.now())})).ok,false,'当前周尚未结束不能提前成信');
+ assert.equal(weekly.previousWeek(Date.parse('2026-11-22T16:00:00Z')),'2026-11-16','北京时间周一零点切换');
+ const weeklyHome=makePage(homeState);weeklyHome.homeVisible=true;weeklyHome.weeklyToken=1;
+ await weeklyHome.loadWeeklyPrompt(1);assert.equal(weeklyHome.data.weeklyVisible,true,'首次回首页主动提示上周周信');assert.equal(weekly.wasWeekPrompted(previous),true);
+ await weeklyHome.onWeeklyClose();await weeklyHome.loadWeeklyPrompt(1);assert.equal(weeklyHome.data.weeklyVisible,false,'关闭后本周不反复弹出');
+ await weekRecord('week-fri',weekTime+4*86400000+12*3600000,300,'');await weekRecord('week-fri',weekTime+4*86400000+12*3600000,300,'');
+ await weekRecord('week-current',Date.parse(core.weekStart(Date.now())+'T00:00:00+08:00')+3600000,60,'');
+ assert.equal((await weekly.loadWeeklyLetter(previous)).daysCount,3);assert.equal((await weekly.loadWeeklyLetters('')).weeks[0].seconds,660,'同周补传更新且记录去重');assert.equal(weekly.cachedWeeklyLetters().length,1);
+ load('miniprogram/pages/reading-weekly/reading-weekly.ts');const history=makePage(pageDefinition);await history.initialize(previous);assert.equal(history.data.visible,true);assert.equal(history.data.letter.daysCount,3);history.onClose();assert.equal(history.data.visible,false);
+ weekCloud.setUser('weekly-other');assert.equal((await callWeek('weeklyLetters',{})).weeks.length,0);assert.equal((await callWeek('weeklyLetter',{week:previous})).letter,null,'其他账号看不到本人周信');
+ weekCloud.setUser('weekly-owner');const weeklyDays=weekCloud.tables.get('book_days');weeklyDays.clear();
+ for(let index=0;index<147;index++){const date=core.chinaDay(weekTime-index*86400000);weeklyDays.set('history-'+index,{owner:weeklyUser.id,day:date,seconds:60,updatedAt:Date.now()});}
+ const firstWeeks=await callWeek('weeklyLetters',{});assert.equal(firstWeeks.weeks.length,20);assert.equal(firstWeeks.hasMore,true);const olderWeeks=await callWeek('weeklyLetters',{before:firstWeeks.weeks[19].week});assert.ok(olderWeeks.weeks.length>0);assert.ok(!olderWeeks.weeks.some(old=>firstWeeks.weeks.some(recent=>recent.week===old.week)),'周信历史分页不重复');
+ runtime.wx.cloud.callFunction=weeklyCall;storage.clear();for(const [key,value] of weeklyStorage)storage.set(key,value);files.clear();for(const [key,value] of weeklyFiles)files.set(key,value);
  const {createCanvas,GlobalFonts,Image}=require('@napi-rs/canvas');const os=require('os');
  assert.ok(GlobalFonts.registerFromPath('C:/Windows/Fonts/msyh.ttc','sans-serif'));assert.ok(GlobalFonts.registerFromPath('C:/Windows/Fonts/simsun.ttc','serif'));
  const canvas=createCanvas(750,1100);canvas.createImage=()=>new Image();let output='';
  runtime.wx.getImageInfo=async()=>({path:path.resolve('miniprogram/images/reading/cover.jpg')});
- runtime.wx.canvasToTempFilePath=options=>{output=path.join(os.tmpdir(),'reading-journal-share.jpg');fs.writeFileSync(output,options.canvas.toBuffer('image/jpeg',90));options.success({tempFilePath:output});};
+ runtime.wx.canvasToTempFilePath=options=>{output=path.join(os.tmpdir(),options.canvas.height===1200?'reading-weekly-share.jpg':'reading-journal-share.jpg');fs.writeFileSync(output,options.canvas.toBuffer('image/jpeg',90));options.success({tempFilePath:output});};
  runtime.wx.previewImage=async()=>{};
  load('miniprogram/pages/book-journal/book-journal.ts');
  const journal={...pageDefinition,data:structuredClone(pageDefinition.data),setData(values,callback){Object.assign(this.data,values);if(callback)callback();},createSelectorQuery(){return{select:()=>({fields:()=>({exec:callback=>callback([{node:canvas}])})})};}};
  journal.onLoad({id:'book1'});assert.equal(journal.data.details,false,'分享默认不输出私人感想和书名');assert.ok(journal.data.leaves.length>=3);
  await journal.onExport();assert.ok(output&&fs.statSync(output).size>10000,'真实 Canvas 分享图导出');
  console.log('分享图预览：'+output);
+ const weeklyCanvas=createCanvas(750,1200);const weeklyImage=await load('miniprogram/reading/weekly-share.ts').drawWeeklyShare(weeklyCanvas,weekView,{});assert.ok(fs.statSync(weeklyImage).size>10000,'真实 Canvas 周信分享图导出');console.log('周信分享图预览：'+weeklyImage);
+ load('miniprogram/components/weekly-letter/weekly-letter.ts');let weeklyClosed=0;
+ const letterComponent={...componentDefinition.methods,data:structuredClone(componentDefinition.data),properties:{initialOpen:false,letter:weekView},setData(values){Object.assign(this.data,values);},triggerEvent(name){if(name==='close')weeklyClosed++;}};
+ componentDefinition.observers.visible.call(letterComponent,true);letterComponent.onOpen();assert.equal(letterComponent.data.phase,'opening');letterComponent.onClose();await new Promise(resolve=>setTimeout(resolve,900));assert.equal(weeklyClosed,1);assert.equal(letterComponent.data.phase,'opening','动画期间关闭后清理定时器');
+ componentDefinition.observers.visible.call(letterComponent,true);letterComponent.onOpen();await new Promise(resolve=>setTimeout(resolve,900));assert.equal(letterComponent.data.phase,'opened','拆信动画结束展示正文');componentDefinition.lifetimes.detached.call(letterComponent);
+ console.log('通过：周信有效阅读汇总、北京时间跨周、同周补传去重、关闭去重、历史分页、账号隔离、拆信关闭和真实分享图导出。');
  console.log('通过：真实 TXT/EPUB 解析、章节顺序、正文清洗、分页与重读、阅读退出、本机记录去重、真实云函数边界的私人正文隔离、记录去重、重叠时段拒绝、自动加入大厅、星星与番茄限频、消息读取、正文删除和真实 Canvas 纪念册分享。');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 

@@ -1,4 +1,4 @@
-<page-meta page-style="{{switching ? 'overflow:hidden;' : ''}}"/>
+<page-meta page-style="{{switching || weeklyVisible ? 'overflow:hidden;' : ''}}"/>
 <view class="screen home">
  <view class="home-header"><view><view class="eyebrow">留一点时间，给自己</view><view class="heading">今天，读一点。</view></view><button class="shelf-link" bindtap="onSwitch" wx:if="{{library.length}}">我的书架 <text>↗</text></button></view>
  <view class="reading-card" wx:if="{{book}}">
@@ -19,7 +19,7 @@
  </view>
  <view class="week-section"><view class="section-heading"><text>这一周的积累</text><text class="week-caption">每一小段，都算数</text></view><view class="week-card"><view class="stat"><view><text class="stat-number">{{stats.days}}</text><text class="stat-unit">天</text></view><text class="stat-label">打开书的日子</text></view><view class="stat"><view><text class="stat-number">{{stats.minutes}}</text><text class="stat-unit">分钟</text></view><text class="stat-label">留给阅读的时间</text></view><button class="journal-link" bindtap="onJournal" wx:if="{{hasJournal}}"><text class="journal-icon">记</text><text>阅读手记 ↗</text></button></view></view>
  <button class="notice invitation" wx:if="{{invitations.length}}" bindtap="onInvitation"><text class="tomato">{{invitations[0].kind==='star'?'☆':'🍅'}}</text><view class="invitation-copy">{{invitations[0].name}}送来{{invitations[0].kind==='star'?'一颗鼓励星星':'一颗元气番茄'}}<view class="tiny">{{invitations.length}} 份鼓励，等你收下</view></view><text>›</text></button>
- <button class="restore-link" bindtap="onRestore" loading="{{busy}}" disabled="{{busy}}">书籍不见了？从云端恢复 ›</button>
+ <button class="weekly-entry" wx:if="{{weeklyEntry}}" bindtap="onWeekly"><text class="weekly-icon">信</text><view>我的阅读周信<view>{{weeklyEntry.label}}　›</view></view></button>
  <button class="sync-button" bindtap="onSync" loading="{{busy}}">{{syncText}} <text>›</text></button>
 </view>
 <view class="sheet-mask shelf-mask" wx:if="{{switching}}" bindtap="onClose" catchtouchmove="noop"><view class="shelf-sheet" catchtap="noop">
@@ -31,3 +31,5 @@
 <view class="sheet-mask" wx:if="{{milestone}}"><view class="sheet"><view class="seal">半程</view><view class="sheet-title">这本书，你已经走到一半。</view><view class="muted">那些零碎的时间，正在慢慢留下痕迹。</view><view class="actions"><button class="secondary" bindtap="onDismiss">下次再说</button><button class="primary" bindtap="onJournal">看看纪念页</button></view></view></view>
 
 
+
+<weekly-letter visible="{{weeklyVisible}}" letter="{{weeklyLetter}}" bind:close="onWeeklyClose"/>

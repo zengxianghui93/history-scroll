@@ -38,7 +38,7 @@ Page({
  pauseContent():void{this.flush('');this.contentReady=false;this.renderToken+=1;},
  contentShown(token:number):void{
    if(token!==this.renderToken||this.data.error)return;
-   this.settleTime();if(!this.contentReady){this.lastActivity=Date.now();this.setData({idle:false});}this.contentReady=true;this.lastTick=Date.now();
+   this.flush('');if(!this.contentReady){this.lastActivity=Date.now();this.setData({idle:false});}this.contentReady=true;this.lastTick=Date.now();
  },
  position():number{return this.readingBook?chapterStart(this.readingBook,this.data.chapter)+(this.pages[this.pageIndex]?.start||0):0;},
  persist():void{
@@ -63,7 +63,7 @@ Page({
      if(!source)wx.nextTick(()=>this.contentShown(token));
    });
  },
- interact():void{this.settleTime();this.lastActivity=Date.now();this.lastTick=this.lastActivity;this.setData({idle:false});},
+ interact():void{const wasIdle=this.lastActivity>0&&Date.now()>=this.lastActivity+300000;this.settleTime();if(wasIdle)this.flush('');this.lastActivity=Date.now();this.lastTick=this.lastActivity;this.setData({idle:false});},
  onTouchStart(event:WechatMiniprogram.TouchEvent):void{this.touchStartedAt=Date.now();this.touchX=event.touches[0].clientX;this.touchY=event.touches[0].clientY;this.interact();},
  onTouchEnd(event:WechatMiniprogram.TouchEvent):void{
    if(this.data.panel||this.dialog||this.data.flip||!this.pages.length)return;
@@ -104,18 +104,18 @@ Page({
    try{
      const answer=await wx.showModal({title:'已经到最后一页',content:'如果已经读完，可以留下这一册的完成记录。',confirmText:'标记读完'});
      if(answer.confirm&&this.readingBook){move({...this.readingBook,position:totalLength(this.readingBook),status:'complete',updatedAt:Date.now()});wx.setStorageSync('reader_finished_'+this.readingBook.id,Date.now());this.natural=false;this.active=false;clearInterval(this.timer);syncQuietly();if(visibleJournals().some(entry=>entry.id===this.readingBook?.id))wx.redirectTo({url:'/pages/book-journal/book-journal?id='+this.readingBook.id});else wx.switchTab({url:'/pages/reading-mine/reading-mine'});}
-   }catch(error){showError(error);}finally{this.settleTime();this.dialog=false;this.interact();}
+   }catch(error){showError(error);}finally{this.flush('');this.dialog=false;this.interact();}
  },
  onImageLoad(event:WechatMiniprogram.ImageLoad):void{if(event.currentTarget.dataset.source===this.data.image)this.contentShown(this.renderToken);},
  onImageError(event:WechatMiniprogram.ImageError):void{this.pauseContent();this.setData({error:'书内插图加载失败，请重新打开书籍'});showError(new Error('书内插图加载失败：'+event.detail.errMsg));},
  onDirectory():void{this.flush('');this.finishTurn();this.setData({panel:'directory'});},
  onSettings():void{this.flush('');this.finishTurn();this.setData({panel:'settings'});},
- onClose():void{this.settleTime();this.setData({panel:''});this.interact();},noop():void{},
+ onClose():void{this.flush('');this.setData({panel:''});this.interact();},noop():void{},
  onChapter(event:WechatMiniprogram.TouchEvent):void{this.flush('');this.setData({chapter:Number(event.currentTarget.dataset.index),panel:''});this.natural=false;this.layout(0);this.persist();this.interact();},
  async onNote():Promise<void>{
    if(this.dialog)return;this.flush('');this.dialog=true;
    try{const answer=await wx.showModal({title:'记一句，只留给自己',editable:true,placeholderText:'此刻想到什么？最多 500 字',confirmText:'保存'});if(answer.confirm&&answer.content?.trim()){this.flush(answer.content.trim().slice(0,500));wx.showToast({title:'已记入阅读手册',icon:'none'});}}
-   catch(error){showError(error);}finally{this.settleTime();this.dialog=false;this.interact();}
+   catch(error){showError(error);}finally{this.flush('');this.dialog=false;this.interact();}
  },
  onFont(event:WechatMiniprogram.TouchEvent):void{const size=Math.max(16,Math.min(26,this.data.prefs.fontSize+Number(event.currentTarget.dataset.delta)));this.applyPrefs({...this.data.prefs,fontSize:size});},
  onLine():void{this.applyPrefs({...this.data.prefs,lineHeight:this.data.prefs.lineHeight===1.9?2.2:1.9});},

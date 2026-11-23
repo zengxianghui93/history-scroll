@@ -1,5 +1,5 @@
 import { ReadingBook, totalLength } from '../../reading/core';
-import { books, reconcileDeletedJournals, bookView, importBook, stats, restoreCloudBooks, sync, syncLabel, showError, move, findBook, identity, login, request, deleteBook, visibleJournals, hiddenJournals, restoreJournalDisplay, deleteJournal } from '../../reading/store';
+import { books, reconcileDeletedJournals, bookView, importBook, stats, sync, syncLabel, showError, move, findBook, identity, login, request, deleteBook, visibleJournals, hiddenJournals, restoreJournalDisplay, deleteJournal } from '../../reading/store';
 Page({
  data:{library:[] as ReturnType<typeof bookView>[],journals:[] as Array<{id:string;title:string}>,hidden:[] as Array<{id:string;title:string}>,filter:'reading',bookCount:0,counts:{reading:0,complete:0,paused:0},stats:{days:0,minutes:0},settings:false,busy:false,syncText:'',invitations:true},
  onShow():void{this.refresh();},
@@ -34,13 +34,9 @@ Page({
   if(choice.tapIndex===3){const answer=await wx.showModal({title:'删除这本书？',content:'将删除本机和云端正文，阅读记录保留在纪念册中。',confirmText:'删除正文',confirmColor:'#a85c46'});if(!answer.confirm)return;try{await deleteBook(id,true);this.refresh();}catch(error){showError(error);}return;}
   const status:ReadingBook['status']=(['reading','paused','complete'] as const)[choice.tapIndex];move({...book,status,position:status==='complete'?totalLength(book):status==='reading'&&book.status==='complete'?0:book.position,updatedAt:Date.now()});if(status==='complete')wx.setStorageSync('reader_finished_'+id,Date.now());this.refresh();
  },
+ onWeekly():void{wx.navigateTo({url:'/pages/reading-weekly/reading-weekly'});},
  onSettings():void{this.setData({settings:true});},onClose():void{this.setData({settings:false});},noop():void{},
  onRestoreJournal(event:WechatMiniprogram.TouchEvent):void{try{restoreJournalDisplay(event.currentTarget.dataset.id);this.refresh();wx.showToast({title:'已恢复显示',icon:'success'});}catch(error){showError(error);}},
- async onRestore():Promise<void>{
-  if(this.data.busy)return;this.setData({busy:true});
-  try{const result=await restoreCloudBooks();this.refresh();await wx.showModal({title:'云端恢复完成',content:result.restored?'已恢复 '+result.restored+' 本书。'+(result.unavailable?'另有 '+result.unavailable+' 本未找到已完成同步的云端正文，请重新导入原文件。':'可以回到书架继续阅读。'):result.unavailable?'有 '+result.unavailable+' 本书未找到已完成同步的云端正文，请重新导入原文件。':'没有需要恢复的书籍，已有本机正文不会被覆盖。',showCancel:false});}
-  catch(error){showError(error);this.refresh();}finally{this.setData({busy:false});}
- },
  async onSync():Promise<void>{if(this.data.busy)return;this.setData({busy:true});try{await sync();this.refresh();}catch(error){showError(error);this.refresh();}finally{this.setData({busy:false});}},
  async onInvitations():Promise<void>{try{const profile=await login();await request('profile',{joined:profile.joined,invitations:!profile.invitations});wx.setStorageSync('reader_profile',{...profile,invitations:!profile.invitations});this.refresh();}catch(error){showError(error);}},
  onStats():void{wx.showModal({title:'我的阅读记录',content:'本周阅读 '+this.data.stats.days+' 天，共 '+this.data.stats.minutes+' 分钟。时长为前台阅读活动记录，不代表知识掌握程度。',showCancel:false});},

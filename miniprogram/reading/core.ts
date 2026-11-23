@@ -6,6 +6,12 @@ export interface ReadingEvent { id: string; bookId: string; startedAt: number; e
 export interface ReaderPreferences { fontSize: number; lineHeight: number; dark: boolean; animation: boolean }
 export interface ReadingProfile { id: string; name: string; joined: boolean; invitations: boolean }
 export interface FeedEntry { id: string; userId: string; name: string; day: string; seconds: number; stars: number; mine: boolean; starred: boolean; tomatoSent: boolean }
+export interface ReadingRank { id: string; name: string; seconds: number; days: number; rank: number; mine: boolean }
+export function readingDuration(seconds: number): string {
+  if(seconds<=0)return '0 分钟';if(seconds<60)return '不足 1 分钟';
+  const minutes:number=Math.floor(seconds/60);const hours:number=Math.floor(minutes/60);
+  return hours?(hours+' 小时'+(minutes%60?' '+minutes%60+' 分钟':'')):minutes+' 分钟';
+}
 export interface Invitation { id: string; name: string; message: string; kind?: 'star' | 'tomato' }
 export const defaultPreferences: ReaderPreferences = { fontSize: 19, lineHeight: 1.9, dark: false, animation: true };
 export function totalLength(book: ReadingBook): number { return book.chapters.reduce((sum, chapter): number => sum + chapter.text.length, 0); }

@@ -1,0 +1,10 @@
+<view class="screen weeks">
+ <view class="heading">写给自己的周信</view><view class="intro">把读过的日子，收成一封信。</view>
+ <view class="error" wx:if="{{error}}" bindtap="onRetry">{{error}}<view>点击重新加载 ›</view></view>
+ <view class="week-letter" wx:for="{{weeks}}" wx:key="week" data-week="{{item.week}}" bindtap="onOpen" hover-class="pressed"><view class="fold"/><view class="week-content"><view class="year">{{item.year}} 年</view><view class="week-title">{{item.dateLabel}}</view><view class="week-stats">读了 {{item.days}} 天，给自己留了 {{item.duration}}。</view><view class="week-action">拆开这一封 ›</view></view><view class="seal-small">阅</view></view>
+ <view class="loading" wx:if="{{busy}}">正在整理读过的时光…</view>
+ <view class="empty" wx:if="{{!busy&&!error&&!weeks.length}}"><view class="empty-mark">信</view>你的第一封周信，还在路上。<view>这一周有阅读记录，下周就会收成一封信。</view><button class="secondary read" bindtap="onRead">去读一点</button></view>
+ <button class="more" wx:if="{{hasMore}}" loading="{{busy}}" disabled="{{busy}}" bindtap="onMore">翻看更早的周信</button>
+ <view class="privacy">每周一整理上一周的记录。补传后更新同一封，不重复生成。</view>
+</view>
+<weekly-letter visible="{{visible}}" letter="{{letter}}" initial-open="{{true}}" bind:close="onClose"/>

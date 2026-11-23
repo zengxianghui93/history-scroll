@@ -1,0 +1,21 @@
+<view class="layer" wx:if="{{visible && letter}}" bindtap="onClose" catchtouchmove="noop">
+ <view class="dialog {{phase}}" catchtap="noop">
+  <button class="close" bindtap="onClose" aria-label="关闭阅读周信">×</button>
+  <scroll-view class="paper-scroll" scroll-y show-scrollbar="{{false}}" style="height:{{phase==='opened'?'1280rpx':'1080rpx'}}">
+   <view class="sealed" wx:if="{{phase!=='opened'}}">
+    <view class="title">一封周信，<view>写给上周的你。</view></view><view class="date">{{letter.dateLabel}}</view>
+    <view class="envelope-scene"><view class="envelope"><view class="back"/><view class="letter-slip"><view class="slip-brand">大千小卷 · 阅读周信</view><view class="slip-title">写给自己</view><view class="slip-lines"/></view><view class="flap"/><view class="fold-left"/><view class="fold-right"/><view class="fold-bottom"/><view class="grain"/><view class="wax">阅</view><view class="address"><text>把读过的日子，收成一封信</text><text>亲启</text></view></view></view>
+    <button class="primary" bindtap="onOpen" disabled="{{phase==='opening'}}">{{phase==='opening'?'正在展开…':'拆开这封信'}}</button><view class="footnote">关闭后，可在「我的」中回看。</view>
+   </view>
+   <view class="opened" wx:else>
+    <view class="title">这一周，读过了</view><view class="date">{{letter.year}} 年　{{letter.dateLabel}}</view><view class="divider"/>
+    <view class="greeting">写给愿意翻开书的自己：</view><view class="letter-body">你在 <text>{{letter.daysCount}} 天</text>里翻开过书，<view>为阅读留下了 <text>{{letter.duration}}</text>。</view></view>
+    <view class="days"><view class="day" wx:for="{{letter.calendar}}" wx:key="date"><text>{{item.label}}</text><view class="day-mark {{item.read?'done':''}}">{{item.read?'读':'—'}}</view></view></view>
+    <view class="note-count" wx:if="{{letter.notes>0}}">还留下了 {{letter.notes}} 段自己的想法。</view>
+    <view class="closing">不必每天都有空。<view>下周想读的时候，接着这一页。</view></view><view class="signature"><view>大千小卷<view>写于又一个新的星期</view></view><text class="stamp">读过</text></view>
+    <button class="primary" bindtap="onClose">收好这封信</button><button class="share" bindtap="onShare" loading="{{exporting}}" disabled="{{exporting}}">{{exported?'再次预览分享图片':'生成分享图片'}}</button><button class="share" wx:if="{{exported}}" bindtap="onSave">保存到相册</button><view class="footnote">分享图片不包含书名和私人感想。</view>
+   </view>
+  </scroll-view>
+ </view>
+</view>
+<canvas type="2d" id="weekly-canvas" class="share-canvas"/>

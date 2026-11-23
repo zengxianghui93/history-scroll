@@ -5,9 +5,16 @@ const db=cloud.database({throwOnNotFound:false}); const names=['book_profiles','
 const hash=s=>crypto.createHash('sha256').update(s).digest('hex');
 const day=t=>new Date(t+28800000).toISOString().slice(0,10);
 const week=t=>{const d=new Date(t+28800000);d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);return d.toISOString().slice(0,10);};
-const get=async(ref)=>{try{return (await ref.get()).data;}catch(e){if(e.errCode===-1 && /not exist|不存在/.test(e.errMsg||e.message))return null; if(e.errCode==='DATABASE_DOCUMENT_NOT_EXIST')return null; throw e;}};
+const get=async(ref)=>{try{const result=await ref.get();return result===null?null:result.data;}catch(e){if(e.errCode===-1 && /not exist|不存在/.test(e.errMsg||e.message))return null; if(e.errCode==='DATABASE_DOCUMENT_NOT_EXIST')return null; throw e;}};
 const check=(condition,message)=>{if(!condition)throw new Error(message);};
 const safeId=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id);
+// wx-server-sdk 聚合返回 list，普通查询才返回 data。
+const aggregateRows=(result,context)=>{
+  check(result&&typeof result==='object','榜单查询未返回结果：'+context);
+  if(result.list===null)return [];
+  check(Array.isArray(result.list),'榜单查询返回格式异常：'+context);
+  return result.list.filter(row=>row!==null);
+};
 exports.main=async event=>{
  try{
   const openid=cloud.getWXContext().OPENID;check(openid,'请从微信小程序登录');const uid=hash(openid).slice(0,32);const now=Date.now();
@@ -91,21 +98,58 @@ exports.main=async event=>{
     });return {ok:true};
   }
   if(action==='feed'){
-    const result=await db.collection('book_days').where({day:day(now)}).orderBy('updatedAt','desc').limit(50).get();
+    const date=day(now);const own=await get(db.collection('book_days').doc(hash(uid+date)));
+    const result=await db.collection('book_days').where({day:date}).orderBy('updatedAt','desc').limit(50).get();
+    const records=own?.seconds>0?[{...own,_id:hash(uid+date)},...result.data.filter(record=>record.owner!==uid).slice(0,49)]:result.data;
     const entries=[];
-    for(const record of result.data){
+    for(const record of records){
       if(record.seconds<=0)continue;
       const user=await get(db.collection('book_profiles').doc(record.owner));if(!user?.joined||(profile.blocked||[]).includes(record.owner))continue;
       const stars=await db.collection('book_stars').where({target:record._id}).count();
       const starred=await get(db.collection('book_stars').doc(hash(uid+record._id)));
-      const sent=await get(db.collection('book_invites').doc(hash(uid+record.owner+day(now))));
+      const sent=await get(db.collection('book_invites').doc(hash(uid+record.owner+date)));
       entries.push({id:record._id,userId:record.owner,name:user.name,day:record.day,seconds:record.seconds,stars:stars.total,starred:!!starred,mine:record.owner===uid,tomatoSent:!!sent});
     }
-    return {ok:true,entries};
+    return {ok:true,socialVersion:2,entries,todaySeconds:own?.seconds||0};
   }
   if(action==='rank'){
-    const result=await db.collection('book_profiles').where({joined:true,week:week(now)}).orderBy('seconds','desc').limit(50).get();
-    return {ok:true,entries:result.data.filter(p=>p.seconds>0).map(p=>({id:p._id,name:p.name,seconds:p.seconds,mine:p._id===uid}))};
+    const scope=event.scope||'week';check(['week','all'].includes(scope),'榜单范围无效');
+    const command=db.command;const aggregate=command.aggregate;
+    const filter={seconds:command.gt(0),...(scope==='week'?{day:command.gte(week(now))}:{})};
+    const totals=()=>db.collection('book_days').aggregate().match(filter).group({_id:'$owner',seconds:aggregate.sum('$seconds'),days:aggregate.sum(1)});
+    const eligible=()=>totals().lookup({from:'book_profiles',localField:'_id',foreignField:'_id',as:'reader'}).unwind('$reader').match({'reader.joined':true,_id:command.nin(profile.blocked||[])});
+    const result=await eligible().sort({seconds:-1,_id:1}).limit(50).end();
+    let rank=0;let previous=-1;
+    const rows=aggregateRows(result,'排行榜');
+    for(const entry of rows)check(entry&&typeof entry._id==='string'&&entry.reader&&typeof entry.reader.name==='string'&&Number.isFinite(entry.seconds)&&Number.isInteger(entry.days),'榜单用户资料或时长数据不完整，请检查 book_profiles 和 book_days');
+    const entries=rows.map((entry,index)=>{if(entry.seconds!==previous)rank=index+1;previous=entry.seconds;return {id:entry._id,name:entry.reader.name,seconds:entry.seconds,days:entry.days,mine:entry._id===uid,rank};});
+    const ownResult=await totals().match({_id:uid}).end();const own=aggregateRows(ownResult,'我的阅读汇总')[0];
+    let mine={id:uid,name:profile.name,seconds:own?.seconds||0,days:own?.days||0,rank:0,mine:true};
+    if(own){const listed=entries.find(entry=>entry.mine);if(listed)mine=listed;else{const higher=await eligible().match({seconds:command.gt(own.seconds)}).count('total').end();mine.rank=(aggregateRows(higher,'我的榜单名次')[0]?.total||0)+1;}}
+    return {ok:true,socialVersion:2,scope,entries,mine};
+  }
+  if(action==='weeklyLetters'){
+    const before=event.before||week(now);const boundary=Date.parse(before+'T00:00:00+08:00');
+    check(typeof before==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(before)&&Number.isFinite(boundary)&&week(boundary)===before&&before<=week(now),'周信分页日期无效');
+    const result=await db.collection('book_days').aggregate().match({owner:uid}).match({seconds:db.command.gt(0)}).match({day:db.command.lt(before)}).sort({day:-1}).limit(141).end();
+    const groups=new Map();
+    for(const row of aggregateRows(result,'周信历史')){
+      const start=week(Date.parse(row.day+'T00:00:00+08:00'));
+      if(!groups.has(start))groups.set(start,{week:start,seconds:0,days:[]});
+      const group=groups.get(start);group.seconds+=row.seconds;group.days.push({date:row.day,seconds:row.seconds});
+    }
+    const weeks=Array.from(groups.values()).sort((a,b)=>b.week.localeCompare(a.week));
+    return {ok:true,weeklyVersion:1,weeks:weeks.slice(0,20),hasMore:weeks.length>20};
+  }
+  if(action==='weeklyLetter'){
+    const start=event.week;const from=Date.parse(start+'T00:00:00+08:00');
+    check(typeof start==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(start)&&Number.isFinite(from)&&week(from)===start&&start<week(now),'只能查看已结束一周的阅读周信');
+    const until=day(from+7*86400000);
+    const daily=await db.collection('book_days').aggregate().match({owner:uid}).match({day:db.command.gte(start)}).match({day:db.command.lt(until)}).match({seconds:db.command.gt(0)}).sort({day:1}).limit(7).end();
+    const days=aggregateRows(daily,'周信阅读日期').map(row=>({date:row.day,seconds:row.seconds}));
+    if(!days.length)return {ok:true,weeklyVersion:1,letter:null};
+    const notes=await db.collection('book_events').aggregate().match({owner:uid}).match({startedAt:db.command.gte(from)}).match({startedAt:db.command.lt(from+7*86400000)}).match({note:db.command.neq('')}).count('total').end();
+    return {ok:true,weeklyVersion:1,letter:{week:start,seconds:days.reduce((sum,row)=>sum+row.seconds,0),days,notes:aggregateRows(notes,'周信感想计数')[0]?.total||0}};
   }
   if(action==='star'){
     check(profile.joined,'请刷新同读大厅');check(typeof event.target==='string'&&/^[a-f0-9]{64}$/.test(event.target)&&typeof event.enabled==='boolean','加油参数无效');

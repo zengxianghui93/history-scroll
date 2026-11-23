@@ -1,8 +1,9 @@
-import { BookImage, Chapter, ReadingBook, ReadingEvent, ReaderPreferences, ReadingProfile, defaultPreferences, progress, summarize } from './core';
+import { WeeklySummary, WeeklyLetter } from './week-types';
+import { BookImage, ReadingRank, ReadingBook, ReadingEvent, ReaderPreferences, ReadingProfile, defaultPreferences, progress, summarize } from './core';
 import { parseBook } from './parser';
 const root: string = wx.env.USER_DATA_PATH + '/book-reader';
 const fs = wx.getFileSystemManager();
-interface CloudReply { ok: boolean; error?: string; profile?: ReadingProfile; books?: Array<Omit<ReadingBook, 'chapters' | 'cloudSaved'> & { parts: number }>; text?: string; entries?: unknown[] }
+interface CloudReply { weeklyVersion?: number; weeks?: WeeklySummary[]; hasMore?: boolean; letter?: WeeklyLetter | null; socialVersion?: number; scope?: 'week' | 'all'; mine?: ReadingRank; todaySeconds?: number; ok: boolean; error?: string; profile?: ReadingProfile; books?: Array<Omit<ReadingBook, 'chapters' | 'cloudSaved'> & { parts: number }>; text?: string; entries?: unknown[] }
 interface Operation { id: string; action: string; payload: Record<string, unknown> }
 let syncing: Promise<void> | null = null;
 function ensureRoot(): void { try { fs.accessSync(root); } catch { fs.mkdirSync(root, true); } }
@@ -84,11 +85,29 @@ export function imageSource(bookId: string, chapter: number, image: BookImage): 
   return path;
 }
 export interface ImportResult { book: ReadingBook; status: 'imported' | 'existing' | 'updated' }
+function selectBookFile(): Promise<WechatMiniprogram.ChooseFile | null> {
+  return new Promise((resolve,reject): void => {
+    wx.chooseMessageFile({count:1,type:'file',extension:['txt','epub'],
+      success:(result):void=>{
+        if(!result||!Array.isArray(result.tempFiles)){
+          console.error('选择书籍未返回文件列表',{errMsg:result?.errMsg,keys:result?Object.keys(result):[]});
+          reject(new Error('未获取到选择的文件，请重新从微信聊天中选择 EPUB 或 TXT 文件'));return;
+        }
+        const file: WechatMiniprogram.ChooseFile | undefined=result.tempFiles[0];
+        if(!file){resolve(null);return;}
+        if(typeof file.path!=='string'||!file.path.trim()||typeof file.name!=='string'||!file.name.trim()||!Number.isFinite(file.size)||file.size<0){
+          console.error('选择的书籍信息不完整',{name:file.name,path:file.path,size:file.size});
+          reject(new Error('选择的文件信息不完整，请在微信聊天中重新下载文件后导入'));return;
+        }
+        if(!/\.(txt|epub)$/i.test(file.name)){reject(new Error('请选择 EPUB 或 UTF-8 TXT 文件'));return;}
+        resolve(file);
+      },
+      fail:(error):void=>{if(/cancel/i.test(fileError(error))){resolve(null);return;}reject(new Error('无法选择书籍文件：'+fileError(error)));}
+    });
+  });
+}
 export async function importBook(): Promise<ImportResult | null> {
-  let choice: WechatMiniprogram.ChooseMessageFileSuccessCallbackResult;
-  try { choice = await wx.chooseMessageFile({ count: 1, type: 'file', extension: ['txt', 'epub'] }); }
-  catch (error) { if (/cancel/i.test(fileError(error))) return null; throw error; }
-  const file = choice.tempFiles[0]; if (!file) throw new Error('未选择文件');
+  const file: WechatMiniprogram.ChooseFile | null=await selectBookFile();if(!file)return null;
   if (file.size > 10 * 1024 * 1024) throw new Error('请选择 10MB 以内的 EPUB 或 UTF-8 TXT');
   wx.showLoading({ title: '解析书籍中', mask: true });
   let parsed: ReturnType<typeof parseBook>;
@@ -128,65 +147,6 @@ export function restoreImportedBook(book: ReadingBook): ReadingBook {
   const position: number = pending ? Number(pending.payload.position) : metadata ? metadata.position : readings[0]?.position || 0;
   const length: number = book.chapters.reduce((sum, chapter) => sum + chapter.text.length, 0);
   return { ...book, ...(metadata || {}), chapters: book.chapters, position: Math.max(0, Math.min(Number.isFinite(position) ? position : 0, length)), cloudSaved: false, parsingVersion: book.parsingVersion, updatedAt: Date.now() };
-}
-export interface RestoreResult { restored: number; unavailable: number }
-function validateChapters(value: unknown): Chapter[] {
-  if (!Array.isArray(value) || !value.length) throw new Error('云端书籍章节为空，恢复已停止');
-  let total: number = 0;
-  for (const chapter of value as Chapter[]) {
-    if (!chapter || typeof chapter.title !== 'string' || typeof chapter.text !== 'string') throw new Error('云端正文结构不完整，恢复已停止');
-    total += chapter.text.length;
-    if (chapter.images !== undefined) {
-      if (!Array.isArray(chapter.images)) throw new Error('云端插图结构无效');
-      let previous: number = -1;
-      for (const image of chapter.images) {
-        if (!image || !Number.isInteger(image.offset) || image.offset <= previous || chapter.text[image.offset] !== '\uFFFC' || !/^(png|jpg|gif|webp)$/.test(image.extension) || typeof image.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(image.data) || image.data.length > 700000) throw new Error('云端插图数据无效，恢复已停止');
-        previous = image.offset;
-      }
-    }
-  }
-  if (!total || total > 1000000) throw new Error('云端正文长度无效，恢复已停止');
-  return value as Chapter[];
-}
-async function performRestore(): Promise<RestoreResult> {
-  await login();
-  const available: Set<string> = new Set(books().map(book => book.id));
-  const missing: string[] = wx.getStorageSync('reader_missing_book_ids') || [];
-  const response: CloudReply = await request('library', {});
-  if (!Array.isArray(response.books)) throw new Error('云端未返回书库列表，请更新 reading 云函数');
-  let restored: number = 0;
-  for (const cloudBook of response.books) {
-    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(cloudBook.id) || !Number.isInteger(cloudBook.parts) || cloudBook.parts < 1 || cloudBook.parts > 80) throw new Error('云端书籍索引无效');
-    if (available.has(cloudBook.id) || wx.getStorageSync('reader_archive_' + cloudBook.id)) continue;
-    const local: Omit<ReadingBook,'chapters'> | undefined = wx.getStorageSync('reader_book_meta_' + cloudBook.id) || undefined;
-    if (local && !local.cloudSaved) throw new Error('「' + local.title + '」有未同步的本机版本，请重新导入原文件，以免恢复旧版正文导致进度错位');
-    let body: string = '';
-    for (let index: number = 0; index < cloudBook.parts; index += 1) {
-      const reply: CloudReply = await request('getPart', {bookId:cloudBook.id,index,updatedAt:cloudBook.updatedAt});
-      if (typeof reply.text !== 'string') throw new Error('云端书籍分片缺失：' + cloudBook.title + '，第 ' + (index + 1) + ' 片');
-      body += reply.text;
-      if (body.length > 3200000) throw new Error('云端书籍数据超出恢复上限');
-    }
-    const chapters: Chapter[] = validateChapters(JSON.parse(body));
-    const length: number = chapters.reduce((sum, chapter) => sum + chapter.text.length, 0);
-    const pending: Operation | undefined = queue().filter(item => item.action === 'position' && item.payload.bookId === cloudBook.id).slice(-1)[0];
-    const recent: ReadingEvent | undefined = events().filter(entry => entry.bookId === cloudBook.id).sort((a,b) => b.endedAt - a.endedAt)[0];
-    const position: number = pending ? Number(pending.payload.position) : local ? local.position : recent && recent.endedAt > cloudBook.updatedAt ? recent.position : cloudBook.position;
-    const status: ReadingBook['status'] = pending ? pending.payload.status as ReadingBook['status'] : local ? local.status : cloudBook.status;
-    if (!Number.isFinite(position) || !['reading','complete','paused'].includes(status)) throw new Error('云端阅读进度无效：' + cloudBook.title);
-    saveBook({...cloudBook,chapters,position:Math.max(0,Math.min(position,length)),status,cloudSaved:true});
-    available.add(cloudBook.id);restored += 1;
-  }
-  const unavailable: number = missing.filter(id => !available.has(id)).length;
-  books();
-  return {restored,unavailable};
-}
-export async function restoreCloudBooks(): Promise<RestoreResult> {
-  if (syncing) await syncing;
-  const operation: Promise<RestoreResult> = performRestore();
-  const lock: Promise<void> = operation.then(() => undefined, () => undefined);
-  syncing = lock;
-  try { return await operation; } finally { if (syncing === lock) syncing = null; }
 }
 async function upload(book: ReadingBook): Promise<void> {
   const content: string = JSON.stringify(book.chapters); const parts: number = Math.ceil(content.length / 40000);
