@@ -26,7 +26,7 @@ assert.deepEqual(Buffer.from(illustrated.chapters[0].images[0].data,'base64'),pn
 const cleanTxt=parseBook(buffer(strToU8('  第一段\r\n\r\n\r\n\r\n　 第二段  \r\n∨\r\n第三段')),'空行.txt');assert.equal(cleanTxt.chapters[0].text,'第一段\n\n第二段\n∨\n第三段','压缩空行但保留原文分隔符');
 const storage=new Map(),files=new Map(),modules=new Map();let pageDefinition,componentDefinition;const navigation=[];
 const runtime={console,Date,Math,JSON,Set,Promise,setTimeout,clearTimeout,setInterval:()=>1,clearInterval:()=>{},wx:{
- env:{USER_DATA_PATH:'/sandbox'},getFileSystemManager:()=>({getFileInfo:options=>options.success({digest:require('node:crypto').createHash('md5').update(Buffer.from(files.get(options.filePath))).digest('hex')}),accessSync:file=>{if(file!=='/sandbox/book-reader'&&!files.has(file))throw Error('readFileSync:fail no such file');},mkdirSync:()=>{},readFileSync:file=>{if(!files.has(file))throw Error('readFileSync:fail no such file');return files.get(file);},writeFileSync:(file,value)=>files.set(file,value),unlinkSync:file=>files.delete(file)}),
+ env:{USER_DATA_PATH:'/sandbox'},getFileSystemManager:()=>({readdirSync:directory=>[...files.keys()].filter(file=>file.startsWith(directory+'/')&&!file.slice(directory.length+1).includes('/')).map(file=>file.slice(directory.length+1)),getFileInfo:options=>options.success({digest:require('node:crypto').createHash('md5').update(Buffer.from(files.get(options.filePath))).digest('hex')}),accessSync:file=>{if(file!=='/sandbox/book-reader'&&!files.has(file))throw Error('readFileSync:fail no such file');},mkdirSync:()=>{},readFileSync:file=>{if(!files.has(file))throw Error('readFileSync:fail no such file');return files.get(file);},writeFileSync:(file,value)=>files.set(file,value),unlinkSync:file=>files.delete(file)}),
  getStorageSync:key=>structuredClone(storage.get(key)||''),setStorageSync:(key,value)=>storage.set(key,structuredClone(value)),removeStorageSync:key=>storage.delete(key),getStorageInfoSync:()=>({keys:[...storage.keys()]}),
  createOffscreenCanvas:()=>raster.createCanvas(1,1),nextTick:callback=>callback(),getWindowInfo:()=>({windowWidth:390,windowHeight:760}),navigateTo:option=>navigation.push(option.url),showModal:async()=>({confirm:false}),showToast:()=>{},
  cloud:{callFunction:async()=>{throw Error('offline');}}
@@ -35,6 +35,12 @@ function load(filename){filename=path.resolve(filename);if(modules.has(filename)
 const store=load('miniprogram/reading/store.ts');const core=load('miniprogram/reading/core.ts');
 const book={id:'book1',title:'我的书',author:'作者',chapters:[{title:'第一章',text:('一段正文。\n\n').repeat(200)}],position:0,createdAt:Date.now(),updatedAt:Date.now(),status:'reading',cloudSaved:false};
 store.saveBook(book);store.move({...book,position:100});assert.equal(store.findBook('book1').position,100);
+storage.delete('reader_book_ids');storage.delete('reader_active');
+assert.equal(store.books().length,1,'缓存索引丢失时从持久正文重建书架，不要求重新导入');
+assert.equal(store.findBook('book1').position,100,'索引重建保留阅读位置');
+assert.equal(storage.get('reader_book_ids')[0],'book1','恢复缓存索引');
+files.set('/sandbox/book-reader/unfinished.json.tmp','未完成的写入');
+assert.equal(store.books().length,1,'临时文件和阅读记录不作为书籍');files.delete('/sandbox/book-reader/unfinished.json.tmp');
 store.move({...book,position:20});assert.equal(store.findBook('book1').position,20,'重读不能被最远位置覆盖');
 const at=Date.now();const event={id:'event-local',bookId:'book1',startedAt:at-60000,endedAt:at,seconds:60,position:20,note:'自己的感想'};
 store.record(event);store.record(event);assert.equal(store.events().length,1);
@@ -126,6 +132,7 @@ for(const page of manifest.pages.slice(0,5)){for(const ext of ['ts','json','wxml
  runtime.Date=RealDate;storage.clear();for(const [key,value] of timerStorage)storage.set(key,value);files.clear();for(const [key,value] of timerFiles)files.set(key,value);
  // 首页只展示在读书籍，读完、暂停和删除均不能回退成正在读。
  load('miniprogram/pages/reading-home/reading-home.ts');const homeState={...pageDefinition,data:structuredClone(pageDefinition.data),setData(values,callback){Object.assign(this.data,values);if(callback)callback();}};
+ const discoveryBook=store.findBook('book1');store.saveBook({...discoveryBook,status:'reading'});storage.delete('reader_book_ids');storage.delete('reader_active');homeState.refresh();assert.equal(homeState.data.book.id,'book1','首页打开时自动发现已有正文，不显示导入第一本书');store.saveBook(discoveryBook);
  const stateStorage=new Map([...storage].map(([key,value])=>[key,structuredClone(value)]));const stateFiles=new Map(files);
  store.saveBook({...book,status:'complete'});storage.set('reader_active','book1');homeState.refresh();assert.equal(homeState.data.book,null,'已读完回到起始状态');assert.equal(homeState.data.library.length,1,'已读完仍保留在书架');
  store.saveBook({...book,id:'other',title:'另一本',status:'reading'});homeState.refresh();assert.equal(homeState.data.book.id,'other','自动展示其他在读书籍');
@@ -135,7 +142,7 @@ for(const page of manifest.pages.slice(0,5)){for(const ext of ['ts','json','wxml
  storage.set('reader_active','book1');homeState.refresh();assert.equal(homeState.data.book,null,'失效的当前书标记不得复活已读完书');
  storage.clear();for(const [key,value] of stateStorage)storage.set(key,value);files.clear();for(const [key,value] of stateFiles)files.set(key,value);
  // 导入成功先关闭书架；同步失败不能覆盖成功反馈。
- const beforeImportIds=structuredClone(storage.get('reader_book_ids'));const notices=[];const dialogs=[];
+ const beforeImportIds=structuredClone(storage.get('reader_book_ids'));const beforeImportFiles=new Map(files);const notices=[];const dialogs=[];
  const previousToast=runtime.wx.showToast;const previousCall=runtime.wx.cloud.callFunction;
  runtime.wx.showToast=options=>notices.push(options.title);runtime.wx.showModal=async options=>{dialogs.push(options);return {confirm:true,content:'导入成功体验书'};};
  runtime.wx.showLoading=()=>{};runtime.wx.hideLoading=()=>{};
@@ -156,13 +163,13 @@ for(const page of manifest.pages.slice(0,5)){for(const ext of ['ts','json','wxml
  runtime.wx.chooseMessageFile=options=>options.success(undefined);await assert.rejects(store.importBook(),/未获取到选择的文件/);
  runtime.wx.chooseMessageFile=options=>options.success({tempFiles:[{name:'导入.txt',size:5}]});await assert.rejects(store.importBook(),/文件信息不完整/);
  runtime.wx.chooseMessageFile=options=>options.fail({errMsg:'chooseMessageFile:fail privacy permission denied'});await assert.rejects(store.importBook(),/privacy permission denied/,'授权错误保留可诊断原因');
- const firstUseStorage=new Map([...storage].map(([key,value])=>[key,structuredClone(value)]));storage.clear();
+ const firstUseStorage=new Map([...storage].map(([key,value])=>[key,structuredClone(value)]));const firstUseFiles=new Map(files);storage.clear();files.clear();files.set('/selected.txt',importBytes);
  runtime.wx.showModal=async()=>({confirm:true,content:'首次使用体验书'});
  runtime.wx.chooseMessageFile=options=>{setTimeout(()=>options.success({tempFiles:[{name:'首次.txt',path:'/selected.txt',size:importBytes.byteLength}]}),0);};
  assert.equal((await store.importBook()).status,'imported','空书架首次导入 TXT 成功');
  files.set('/selected.epub',buffer(epub));runtime.wx.chooseMessageFile=options=>{setTimeout(()=>options.success({tempFiles:[{name:'首次.epub',path:'/selected.epub',size:epub.byteLength}]}),0);return {};};
- assert.equal((await store.importBook()).book.chapters.length,2,'空返回值下 EPUB 成功回调完成导入');storage.clear();for(const [key,value] of firstUseStorage)storage.set(key,value);
- storage.set('reader_book_ids',beforeImportIds);storage.delete('reader_sync_error');runtime.wx.showToast=previousToast;runtime.wx.showModal=oldModal;runtime.wx.cloud.callFunction=previousCall;
+ assert.equal((await store.importBook()).book.chapters.length,2,'空返回值下 EPUB 成功回调完成导入');storage.clear();for(const [key,value] of firstUseStorage)storage.set(key,value);files.clear();for(const [key,value] of firstUseFiles)files.set(key,value);
+ storage.set('reader_book_ids',beforeImportIds);files.clear();for(const [key,value] of beforeImportFiles)files.set(key,value);storage.delete('reader_sync_error');runtime.wx.showToast=previousToast;runtime.wx.showModal=oldModal;runtime.wx.cloud.callFunction=previousCall;
  const cloud=createReadingCloudHarness();
  const invoke=async(action,payload)=>{const result=await cloud.invoke({action,...payload});assert.equal(result.ok,true,result.error);return result;};
  const a=(await invoke('login',{})).profile;assert.equal(a.joined,true,'登录后自动加入大厅');

@@ -15,7 +15,12 @@ function fileError(error: unknown): string {
 }
 export function books(): ReadingBook[] {
   ensureRoot();
-  const ids: string[] = wx.getStorageSync('reader_book_ids') || [];
+  const indexed: string[] = wx.getStorageSync('reader_book_ids') || [];
+  // 正文目录是本机书库的事实来源，缓存索引缺失或不完整时不能把书籍当作不存在。
+  const saved: string[] = fs.readdirSync(root)
+    .filter(name => /^[a-zA-Z0-9_-]{1,100}\.json$/.test(name) && name !== 'events.json' && name !== 'queue.json')
+    .map(name => name.slice(0, -5));
+  const ids: string[] = Array.from(new Set([...indexed, ...saved]));
   const available: ReadingBook[] = [];
   const missing: string[] = [];
   for (const id of ids) {
@@ -27,7 +32,13 @@ export function books(): ReadingBook[] {
       console.warn('书籍正文缺失，保留索引等待重新导入', { bookId: id, path, error });
       missing.push(id); continue;
     }
-    available.push(JSON.parse(body) as ReadingBook);
+    const book: ReadingBook = JSON.parse(body) as ReadingBook;
+    if (!book || book.id !== id || !Array.isArray(book.chapters) || !book.chapters.length) throw new Error('本机书籍文件格式异常：' + path + '；请保留本机数据后反馈问题');
+    available.push(book);
+  }
+  if (ids.length !== indexed.length) {
+    wx.setStorageSync('reader_book_ids', ids);
+    console.warn('已重建本机书架索引', { indexedCount: indexed.length, recoveredCount: ids.length - indexed.length });
   }
   wx.setStorageSync('reader_missing_book_ids', missing);
   return available;
